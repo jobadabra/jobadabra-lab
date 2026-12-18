@@ -12,7 +12,7 @@ on:
   pull_request_review:
     types: [submitted, dismissed]
   issue_comment:
-    types: [created]
+    types: [created, edited]   # Codex edits its summary as the review completes
   check_run:
     types: [created, completed]
   workflow_dispatch:   # a person, or a timer that sweeps every open PR (jobadabra: the Worker's ten-minute tick, app-core/src/scheduler.js)
