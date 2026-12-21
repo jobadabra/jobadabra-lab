@@ -1,0 +1,85 @@
+name: CI · Claude review
+run-name: Claude review · ${{ inputs.prs || github.event.issue.number || github.event.pull_request.number }}${{ github.event_name == 'issue_comment' && ' (asked by comment)' || '' }}
+# This repo's caller of the org's one Claude reviewer (jobadabra/jobadabra .github/workflows/claude-review-shared.yml; the same shape as that repo's own claude-review.yml): only the events that start it.
+# Why (owner, 21 Dec 2026: "can we implement in all the repos that claude Review automatic switching ?"): this was the last repo without the Claude review. It runs on the owner's two Claude plans, the second only at the first one's limit.
+# The switch: nothing here runs until the repository variable CLAUDE_REVIEW_ENABLED is "true". Ways in: every push to a non-draft PR; "@claude review" by the OWNER or a MEMBER; a run by hand with PR numbers.
+# All three events run this file from the default branch, so a PR can never change it for its own run; the shared gate refuses a fork.
+on:
+  workflow_dispatch:
+    inputs:
+      prs: {description: 'PR numbers, space or comma separated', required: true, type: string}
+      sha: {description: 'automatic only: the head that was pushed (empty = asked by hand)', required: false, default: '', type: string}
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    name: Start the review of a pushed head
+    if: vars.CLAUDE_REVIEW_ENABLED == 'true' && github.event_name == 'pull_request_target' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # the dispatch below
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: gh workflow run claude-review.yml -R "$GITHUB_REPOSITORY" -f prs="$PR" -f sha="$HEAD"
+
+  plan:
+    name: Which PRs
+    if: >-
+      vars.CLAUDE_REVIEW_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '@claude') &&
+       (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      prs: ${{ steps.prs.outputs.prs }}
+      go: ${{ steps.prs.outputs.go }}
+    steps:
+      - id: prs
+        env:
+          INPUT_PRS: ${{ inputs.prs }}
+          COMMENT_PR: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}   # through env, never inlined in the script
+        run: |
+          if [ -z "$INPUT_PRS" ] && ! printf '%s\n' "$COMMENT_BODY" | head -n 1 | grep -qiE '^@claude[,:]?[[:space:]]+review([^[:alnum:]_-]|$)'; then
+            echo "not a review ask"; echo "go=false" >> "$GITHUB_OUTPUT"; echo "prs=[0]" >> "$GITHUB_OUTPUT"; exit 0   # [0]: an empty matrix is an error; the review job is skipped by `go`
+          fi
+          list="${INPUT_PRS:-$COMMENT_PR}"
+          json="$(printf '%s' "$list" | tr -s ', ' '\n' | grep -E '^[0-9]+$' | sort -un | jq -R 'tonumber' | jq -cs .)"
+          [ -n "$json" ] && [ "$json" != "[]" ] || { echo "no PR number in: $list" >&2; exit 1; }
+          echo "prs=$json" >> "$GITHUB_OUTPUT"
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  review:
+    name: Claude review of PR ${{ matrix.pr }}
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pr: ${{ fromJSON(needs.plan.outputs.prs) }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    uses: jobadabra/jobadabra/.github/workflows/claude-review-shared.yml@main
+    with:
+      pr: ${{ format('{0}', matrix.pr) }}
+      mode: ${{ inputs.sha != '' && 'auto' || 'manual' }}
+      sha: ${{ inputs.sha }}
+      asked_by: ${{ github.event_name == 'issue_comment' && github.event.comment.author_association || 'DISPATCH' }}
+    secrets:   # the three it needs, not `inherit`: this repo also holds other jobs' secrets, and the shared file lives in another repo
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}   # the owner's second plan, tried only at the first one's limit (owner, 21 Dec 2026)
+      CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}   # posts the review as our "Jobadabra review" app; missing = posted as github-actions
