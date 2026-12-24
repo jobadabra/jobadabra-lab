@@ -1,8 +1,8 @@
 # The caller of the org's ONE PR-labels workflow (owner, 13 Nov 2026: "One shared workflow (Recommended)"). This file is identical in every repo of the org (templates/org-repo/pr-labels.yml; the weekly org check
 # reports a drift): only the events that start it, the run name and the permissions are here. What the label shows, which event changes it and why: jobadabra's .github/workflows/pr-labels-shared.yml.
 name: PR
-# Why (30 Oct 2026, run names): the value stays quoted, or the ' #' in it starts a YAML comment and cuts the number off; a push to main, a Gitar check and the sweep have no number, so they get their own words.
-run-name: "${{ github.event_name == 'push' && 'PR labels after a push to main' || github.event_name == 'check_run' && 'PR labels after a Gitar check' || github.event_name == 'workflow_dispatch' && 'PR labels sweep · on time (Worker cron)' || format('PR labels on #{0}', github.event.pull_request.number || github.event.issue.number) }}"
+# Why (30 Oct 2026, run names): the value stays quoted, or the ' #' in it starts a YAML comment and cuts the number off; a push to main, a Gitar check, the sweep and a READY sweep after a verdict or review (workflow_run) have no number, so they get their own words.
+run-name: "${{ github.event_name == 'push' && 'PR labels after a push to main' || github.event_name == 'check_run' && 'PR labels after a Gitar check' || github.event_name == 'workflow_dispatch' && 'PR labels sweep · on time (Worker cron)' || github.event_name == 'workflow_run' && 'READY sweep after a verdict or review' || format('PR labels on #{0}', github.event.pull_request.number || github.event.issue.number) }}"
 
 on:
   push:
@@ -15,6 +15,9 @@ on:
     types: [created, edited]   # Codex edits its summary as the review completes
   check_run:
     types: [created, completed]
+  workflow_run:   # a repo's verdict or Claude review ended: the READY sweep runs at once (24 Dec 2026); names a repo lacks are ignored
+    workflows: ['CI · PR verdict', 'CI · Tests', 'PR checks', 'CI · Claude review']
+    types: [completed]
   workflow_dispatch:   # a person, or a timer that sweeps every open PR (jobadabra: the Worker's ten-minute tick, app-core/src/scheduler.js)
 
 jobs:
