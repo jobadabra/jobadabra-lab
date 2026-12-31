@@ -164,7 +164,22 @@ jobs:
       - name: Every job board Common Crawl has seen (once per new crawl)
         continue-on-error: true   # the archive being slow must never cost the day's index
         timeout-minutes: 6   # 24 Oct 2026: 6 of the job's 30 minutes (was 3; its listings are saved one by one, so a slow archive costs nothing already read). 21 Oct 2026: its index answered 504 to every query and the retries took 27 min, twice; the crawl is only marked read when every query answers
-        run: python ops/discovery/commoncrawl.py --db data/jobs.sqlite
+        # Why (31 Dec 2026): the step ran into its 6 minutes in each run read that day (the archive answered 400/502, and a listing not read is asked again every run),
+        # and those minutes come out of the feed checks' time: a run left 9457 of 15310 feeds unread. The archive has a new crawl about monthly, so one run a day reads it.
+        # Which run: the first of the UTC day to get here, remembered in data/cache (saved with the candidate list). Not by the clock or the cron entry: the Worker starts
+        # the runs as workflow_dispatch and GitHub's one cron is their late backup. The mark is written first, so a read that fails or is cut is not repeated that day.
+        # Listings that failed are already asked after the others (discovery/commoncrawl.py).
+        run: |
+          mkdir -p data/cache
+          today=$(date -u +%F)
+          if [ "$(cat data/cache/commoncrawl-tried 2>/dev/null)" = "$today" ]; then
+            echo "Common Crawl: skipped, already tried today; this run keeps its time for the feeds. Last read in full: $(cat data/cache/commoncrawl-full 2>/dev/null || echo 'not since this is recorded')"
+            exit 0
+          fi
+          echo "$today" > data/cache/commoncrawl-tried
+          python ops/discovery/commoncrawl.py --db data/jobs.sqlite
+          crawl=$(python -c "import json, sqlite3, sys; m = dict(sqlite3.connect(sys.argv[2]).execute('SELECT key, value FROM scout_meta')); c = json.loads(m.get('commoncrawl_read', '{}')).get('crawl'); print(c if c and m.get('commoncrawl') == c else '')" --db data/jobs.sqlite)
+          if [ -n "$crawl" ]; then echo "$today, crawl $crawl" > data/cache/commoncrawl-full; fi
       - name: Rank the queue by each source's measured yield
         run: python ops/discovery/priorities.py --db data/jobs.sqlite
       - name: Save the candidate list now (Common Crawl's 27 min must not be paid again if this run is cancelled; 22 Oct 2026)
